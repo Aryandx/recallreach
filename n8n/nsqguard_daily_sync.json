@@ -1,0 +1,200 @@
+{
+  "name": "NSQ.GUARD - Daily CDSCO sync",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "15 0 * * *"
+            }
+          ]
+        }
+      },
+      "id": "a1000000-0000-4000-8000-000000000001",
+      "name": "Every day 00:15 UTC",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [-460, 300],
+      "notes": "CDSCO publishes new monthly alert data overnight. 00:15 UTC (05:45 IST) is after publication and before a pharmacy opens, so a pharmacist starts the day with the list already checked."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.NSQGUARD_URL || 'http://host.docker.internal:8000' }}/api/sync",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Token",
+              "value": "={{ $env.NSQGUARD_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\"fetch\": true, \"notify\": true}",
+        "options": {
+          "timeout": 300000,
+          "response": {
+            "response": {
+              "neverError": true,
+              "fullResponse": true
+            }
+          }
+        }
+      },
+      "id": "a1000000-0000-4000-8000-000000000002",
+      "name": "Run sync",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-240, 300],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 60000,
+      "notes": "Calls the application's own pipeline rather than reimplementing fetch, clean and match as n8n nodes. One implementation, one place to fix a bug, and what runs on a schedule is exactly what runs when a pharmacist presses Run sync. neverError is on so a failed run reaches the failure branch instead of aborting the workflow silently."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-ok",
+              "leftValue": "={{ $json.body.ok }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a1000000-0000-4000-8000-000000000003",
+      "name": "Did it succeed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [-20, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Turn the sync result into a one-line operational record.\n// Feed coverage and latency are reported explicitly: a monitoring line that\n// only says \"ok\" hides the case where the fetch succeeded but half the\n// months came back empty.\nconst r = $input.first().json.body;\nconst cov = r.coverage || {};\nconst norm = r.normalisation || {};\n\nconst failed = (cov.months_failed || []).length;\nconst coverage = cov.months_fetched\n  ? ((cov.months_fetched / (cov.months_fetched + failed)) * 100).toFixed(1)\n  : '0.0';\n\nreturn [{\n  json: {\n    status: 'ok',\n    ran_at: r.finished_at,\n    latency_seconds: cov.fetch_seconds,\n    months_covered: cov.months_fetched,\n    months_failed: failed,\n    coverage_percent: Number(coverage),\n    records_retrieved: r.raw_records,\n    records_usable: r.clean_records,\n    records_new: r.new_records,\n    batch_codes_repaired: norm.batch_repaired,\n    encoding_repaired: norm.mojibake_repaired,\n    unusable_batch_codes: norm.unmatchable_batch,\n    duplicates_removed: norm.duplicates,\n    alerts_opened: r.alerts_opened,\n    emails_sent: r.emails_sent,\n    summary: `${r.clean_records} records checked in ${cov.fetch_seconds}s, `\n           + `${r.alerts_opened} new alert(s), ${r.emails_sent} email(s)`\n  }\n}];"
+      },
+      "id": "a1000000-0000-4000-8000-000000000004",
+      "name": "Record run",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [220, 200]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-cov",
+              "leftValue": "={{ $json.coverage_percent }}",
+              "rightValue": 95,
+              "operator": {
+                "type": "number",
+                "operation": "lt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a1000000-0000-4000-8000-000000000005",
+      "name": "Coverage below 95%?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [440, 200],
+      "notes": "A partial fetch is more dangerous than a failed one: the dashboard looks healthy while batches are missing. Anything under 95% month coverage is escalated even though the run technically succeeded."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Failure branch. The pipeline records every run in its own sync_run table,\n// so this node's job is to produce an operator-facing message, not to store\n// state.\nconst res = $input.first().json;\nconst body = res.body || {};\nreturn [{\n  json: {\n    status: 'failed',\n    http_status: res.statusCode,\n    error: body.error || 'no response body',\n    ran_at: body.finished_at || new Date().toISOString(),\n    action_required: 'CDSCO feed was not checked. Pharmacies are running on the '\n                   + 'previously stored data, which may be stale. Investigate before '\n                   + 'the next opening.'\n  }\n}];"
+      },
+      "id": "a1000000-0000-4000-8000-000000000006",
+      "name": "Build failure notice",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [220, 420]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.NSQGUARD_URL || 'http://host.docker.internal:8000' }}/api/pharmacy/1/notify",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Token",
+              "value": "={{ $env.NSQGUARD_TOKEN }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 60000,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "a1000000-0000-4000-8000-000000000007",
+      "name": "Re-send pending alerts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [660, 200],
+      "notes": "Safety net. If an earlier run opened alerts but the email failed, those alerts still carry no notified_at and will be picked up here. Sending twice is acceptable; not sending at all is not."
+    }
+  ],
+  "connections": {
+    "Every day 00:15 UTC": {
+      "main": [[{ "node": "Run sync", "type": "main", "index": 0 }]]
+    },
+    "Run sync": {
+      "main": [[{ "node": "Did it succeed?", "type": "main", "index": 0 }]]
+    },
+    "Did it succeed?": {
+      "main": [
+        [{ "node": "Record run", "type": "main", "index": 0 }],
+        [{ "node": "Build failure notice", "type": "main", "index": 0 }]
+      ]
+    },
+    "Record run": {
+      "main": [[{ "node": "Coverage below 95%?", "type": "main", "index": 0 }]]
+    },
+    "Coverage below 95%?": {
+      "main": [
+        [{ "node": "Re-send pending alerts", "type": "main", "index": 0 }],
+        [{ "node": "Re-send pending alerts", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "timezone": "Asia/Kolkata"
+  },
+  "pinData": {},
+  "meta": {
+    "instanceId": "nsqguard"
+  },
+  "tags": []
+}

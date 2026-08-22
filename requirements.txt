@@ -1,0 +1,13 @@
+fastapi>=0.110
+uvicorn[standard]>=0.27
+httpx>=0.26
+pydantic>=2.6
+rapidfuzz>=3.6
+python-dotenv>=1.0
+
+# Optional. Only needed for the cloud path:
+#   psycopg2-binary  -> Supabase / any Postgres  (set DATABASE_URL)
+#   boto3            -> AWS SES email delivery   (set AWS_* and SES_SENDER)
+# Without them the application runs on SQLite and writes email to data/outbox.
+psycopg2-binary>=2.9
+boto3>=1.34

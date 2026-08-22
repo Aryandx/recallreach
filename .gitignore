@@ -1,0 +1,37 @@
+# ── never commit ─────────────────────────────────────────────────────────
+# The database holds scrypt password hashes, live session tokens and a
+# pharmacy's stock. None of that belongs in a public repository, and the
+# whole thing is rebuilt in ~10 seconds by backend/sync.py anyway.
+data/
+*.db
+*.db-wal
+*.db-shm
+
+# Real credentials. .env.example is committed; .env is not.
+.env
+
+# Alert emails written to disk when AWS is not configured.
+outbox/
+
+# ── build output ─────────────────────────────────────────────────────────
+build/
+dist/
+*.spec.bak
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# ── editor / OS ──────────────────────────────────────────────────────────
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# ── scratch ──────────────────────────────────────────────────────────────
+*.log
+_*.html
+_*.pdf
+docs/BUILD_REPORT_*.pdf
