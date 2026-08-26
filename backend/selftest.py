@@ -249,9 +249,18 @@ def test_auth() -> None:
 
     # A session must actually expire, and the stored token must be a hash.
     from db import db
-    user = db.row("SELECT id, email FROM app_user LIMIT 1")
+    # A throwaway account, created here and removed at the end. The earlier
+    # version took `SELECT id, email FROM app_user LIMIT 1` and assumed it was
+    # the bootstrap account with the default password - true when a database
+    # held exactly one user, and false the moment anyone signed up, at which
+    # point this crashed on a perfectly healthy system.
+    probe_email = "selftest-probe@example.invalid"
+    probe_pw = "selftest-probe-password-2026"
+    db.execute("DELETE FROM app_user WHERE email = ?", (probe_email,))
+    A.create_user(probe_email, probe_pw, "Self Test Probe")
+    user = db.row("SELECT id, email FROM app_user WHERE email = ?", (probe_email,))
     if user:
-        token = A.authenticate(user["email"], os.getenv("BOOTSTRAP_PASSWORD", "pharmacist123"))
+        token = A.authenticate(user["email"], probe_pw)
         check("sign-in returns a session token", bool(token) and len(token) > 20)
         check("the raw token is not stored in the database",
               db.row("SELECT 1 FROM session WHERE token_hash = ?", (token,)) is None)
@@ -260,6 +269,9 @@ def test_auth() -> None:
         A.logout(token)
         check("sign-out invalidates the session",
               A.principal_from_session(token) is None)
+        # Leave no trace in the developer's database.
+        db.execute("DELETE FROM session WHERE user_id = ?", (str(user["id"]),))
+        db.execute("DELETE FROM app_user WHERE id = ?", (user["id"],))
 
 
 def test_csv_import() -> None:

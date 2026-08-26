@@ -109,11 +109,55 @@ def _m4_query_indexes() -> None:
     add_index("idx_import_time", "import_run", "pharmacy_id, id")
 
 
+def _m5_security_tables() -> None:
+    """
+    Tables the security layer needs: the authentication audit trail and the
+    pending-OAuth-flow store.
+
+    These were originally created by ensure_*() helpers called from the modules
+    that use them. That is exactly the pattern this file exists to replace - the
+    audit helper swallows its own errors, so a missing table meant every
+    authentication event was silently discarded and nobody found out until an
+    owner opened the audit view. Creating them here makes their existence a
+    recorded fact rather than a side effect.
+    """
+    import security
+    import oauth
+    security.ensure_audit_table()
+    oauth.ensure_table()
+    add_index("idx_audit_time", "auth_audit", "id")
+    add_index("idx_audit_event", "auth_audit", "event")
+    add_index("idx_flow_created", "oauth_flow", "created_at")
+
+
+def _m6_invites() -> None:
+    """Invite codes, so an owner can add staff without sharing a password."""
+    import signup
+    signup.ensure_table()
+    add_index("idx_invite_pharmacy", "invite", "pharmacy_id")
+    add_index("idx_invite_expiry", "invite", "expires_at")
+
+
+def _m7_lockout_table() -> None:
+    """
+    Move brute-force lockout state out of process memory.
+
+    In memory it did not survive a restart, which quietly undid the control,
+    and it could not be cleared by an operator who had locked themselves out.
+    """
+    import security
+    security.ensure_lockout_table()
+    add_index("idx_lockout_until", "login_lockout", "locked_until")
+
+
 MIGRATIONS: list[tuple[int, str, callable]] = [
     (1, "baseline schema", _m1_baseline),
     (2, "nsq_batch.matchable placeholder guard", _m2_matchable_flag),
     (3, "authentication columns and indexes", _m3_auth_tables),
     (4, "indexes for paginated queries", _m4_query_indexes),
+    (5, "authentication audit trail and OAuth flow store", _m5_security_tables),
+    (6, "invite codes for staff sign-up", _m6_invites),
+    (7, "durable brute-force lockout state", _m7_lockout_table),
 ]
 
 LATEST = max(v for v, _d, _f in MIGRATIONS)

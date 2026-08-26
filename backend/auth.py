@@ -44,6 +44,9 @@ SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip()
 _SCRYPT = {"n": 2 ** 14, "r": 8, "p": 1, "dklen": 32}
 
 ROLES = ("owner", "pharmacist", "inspector")
+
+# Precomputed once at import so the timing-equalising path in authenticate()
+# costs the same as a real verification without re-hashing on every attempt.
 # What each role may do. Inspector is read-only by design: an inspector reads the
 # register, they do not act on a pharmacy's stock.
 WRITE_ROLES = ("owner", "pharmacist")
@@ -69,6 +72,11 @@ def hash_password(password: str) -> str:
 
 
 def verify_password(password: str, stored: str) -> bool:
+    # An account created through Google has no password hash. Refuse it
+    # explicitly rather than relying on the parse below to fail, so the
+    # intent is visible: these accounts can only sign in through Google.
+    if not stored:
+        return False
     try:
         scheme, n, r, p, salt_b64, dk_b64 = stored.split("$")
         if scheme != "scrypt":
@@ -80,6 +88,10 @@ def verify_password(password: str, stored: str) -> bool:
         return hmac.compare_digest(dk, base64.b64decode(dk_b64))
     except Exception:
         return False
+
+
+# Built once at import: a real scrypt hash of a value nobody can log in with.
+_DUMMY_HASH = hash_password(secrets.token_urlsafe(24))
 
 
 # --- principal --------------------------------------------------------------
@@ -126,10 +138,33 @@ def create_user(email: str, password: str, name: str) -> int:
         raise ValueError("a valid email address is required")
     if db.row("SELECT id FROM app_user WHERE email = ?", (email,)):
         raise ValueError("an account with that email already exists")
-    return db.insert_returning_id(
+    uid = db.insert_returning_id(
         "INSERT INTO app_user (email, password_hash, name, created_at) VALUES (?,?,?,?)",
         (email, hash_password(password), name.strip() or email, _iso(now())),
     )
+    _mirror_user(uid)
+    return uid
+
+
+def _mirror(fn, *args) -> None:
+    """
+    Copy a change to MongoDB, if it is configured.
+
+    Wrapped because the mirror must never be able to fail a sign-in. Import is
+    local to avoid a cycle: mongo imports db, auth imports db.
+    """
+    try:
+        import mongo
+        if mongo.enabled():
+            fn(mongo, *args)
+    except Exception:
+        pass
+
+
+def _mirror_user(user_id) -> None:
+    row = db.row("SELECT * FROM app_user WHERE id = ?", (user_id,))
+    if row:
+        _mirror(lambda m, r: m.mirror_user(r), row)
 
 
 def grant(user_id: int, pharmacy_id: int, role: str = "pharmacist") -> None:
@@ -144,6 +179,10 @@ def grant(user_id: int, pharmacy_id: int, role: str = "pharmacist") -> None:
             "INSERT INTO pharmacy_user (user_id, pharmacy_id, role, created_at) VALUES (?,?,?,?)",
             (user_id, pharmacy_id, role, _iso(now())),
         )
+    row = db.row("SELECT * FROM pharmacy_user WHERE user_id = ? AND pharmacy_id = ?",
+                 (str(user_id), pharmacy_id))
+    if row:
+        _mirror(lambda m, r: m.mirror_membership(r), row)
 
 
 def _memberships(user_id) -> dict[int, str]:
@@ -156,29 +195,51 @@ def authenticate(email: str, password: str) -> str:
     """Returns a session token. Raises ValueError on bad credentials."""
     email = email.strip().lower()
     user = db.row("SELECT * FROM app_user WHERE email = ?", (email,))
-    # Hash regardless of whether the user exists, so response time does not
-    # reveal which email addresses are registered.
-    ok = verify_password(password, user["password_hash"]) if user else \
-        verify_password(password, hash_password("dummy-value-for-timing"))
-    if not user or not ok:
+    # Always run exactly one scrypt verification, whatever the outcome, so the
+    # response time reveals neither which addresses are registered nor which
+    # accounts sign in only through Google. Measured before this fix: a
+    # password-less account returned in 5 ms against 160-340 ms for every other
+    # path, which identified those accounts from timing alone.
+    stored = user["password_hash"] if (user and user.get("password_hash")) else _DUMMY_HASH
+    ok = verify_password(password, stored)
+
+    if not user or not user.get("password_hash") or not ok:
         raise ValueError("email or password is incorrect")
     if user.get("disabled"):
         raise ValueError("this account is disabled")
 
+    token = issue_session(user["id"])
+    db.execute("UPDATE app_user SET last_login = ? WHERE id = ?", (_iso(now()), user["id"]))
+    _mirror_user(user["id"])
+    return token
+
+
+def issue_session(user_id) -> str:
+    """
+    Mint a session for an already-authenticated user.
+
+    Used by the Google flow, which has verified identity by a different route
+    and must not go through password verification. Token is random, stored only
+    as a SHA-256 hash, and expires.
+    """
     token = secrets.token_urlsafe(32)
+    digest = hashlib.sha256(token.encode()).hexdigest()
     db.execute(
         "INSERT INTO session (token_hash, user_id, created_at, expires_at) VALUES (?,?,?,?)",
-        (hashlib.sha256(token.encode()).hexdigest(), str(user["id"]),
-         _iso(now()), _iso(now() + timedelta(days=SESSION_DAYS))),
+        (digest, str(user_id), _iso(now()),
+         _iso(now() + timedelta(days=SESSION_DAYS))),
     )
-    db.execute("UPDATE app_user SET last_login = ? WHERE id = ?", (_iso(now()), user["id"]))
+    row = db.row("SELECT * FROM session WHERE token_hash = ?", (digest,))
+    if row:
+        _mirror(lambda m, r: m.mirror_session(r), row)
     return token
 
 
 def logout(token: str) -> None:
     if token:
-        db.execute("DELETE FROM session WHERE token_hash = ?",
-                   (hashlib.sha256(token.encode()).hexdigest(),))
+        digest = hashlib.sha256(token.encode()).hexdigest()
+        db.execute("DELETE FROM session WHERE token_hash = ?", (digest,))
+        _mirror(lambda m, d: m.drop_session(d), digest)
 
 
 def principal_from_session(token: str) -> Principal | None:
@@ -256,6 +317,20 @@ def resolve(cookie_token: str | None, bearer: str | None) -> Principal | None:
         if p:
             return p
     return principal_from_session(cookie_token or "")
+
+
+def revoke_all_sessions(user_id) -> int:
+    """
+    Drop every session for a user.
+
+    Called when a role changes or an account is disabled. Without this, someone
+    demoted from owner to inspector keeps owner rights until their cookie
+    happens to expire.
+    """
+    before = db.scalar("SELECT COUNT(*) FROM session WHERE user_id = ?", (str(user_id),))
+    db.execute("DELETE FROM session WHERE user_id = ?", (str(user_id),))
+    _mirror(lambda m, u: m.drop_sessions_for(u), user_id)
+    return before
 
 
 def purge_expired_sessions() -> int:

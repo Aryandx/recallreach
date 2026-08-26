@@ -19,6 +19,19 @@ list, the list watches the shelf** — automatically, every four hours.
 
 ---
 
+## Frontend
+
+The UI is React 18 + Vite, in `frontend/client`. It compiles to the three
+static files the backend serves, so running the app needs no Node at all —
+only changing the UI does.
+
+```bash
+cd frontend/client && npm install && npm run build
+```
+
+See `frontend/client/README.md` for the layout and for the two things that
+catch people out (CSRF on every write, and bundled fonts under a strict CSP).
+
 ## Contents
 
 - [Run it](#run-it)

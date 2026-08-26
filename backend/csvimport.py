@@ -194,6 +194,18 @@ def parse(content: bytes | str, filename: str = "") -> dict:
     Returns a preview: mapping, rows, problems, counts.
     """
     if isinstance(content, bytes):
+        # Refuse binary before decoding. The latin-1 fallback below is a
+        # deliberate last resort that decodes *any* byte sequence, which is
+        # right for a mangled export and wrong for a .zip or an .exe: without
+        # this check an executable is happily 'parsed' into nonsense rows
+        # instead of being rejected with a message a pharmacist can act on.
+        if b"\x00" in content[:8192]:
+            raise ValueError(
+                "this does not look like a CSV file - it contains binary "
+                "data. Export the register as CSV and try again.")
+        if not content.strip():
+            raise ValueError("the file is empty")
+
         # Billing exports are frequently cp1252 or UTF-8 with a BOM.
         for encoding in ("utf-8-sig", "utf-8", "cp1252", "latin-1"):
             try:
@@ -207,6 +219,19 @@ def parse(content: bytes | str, filename: str = "") -> dict:
         text = content
 
     text = text.replace("\r\n", "\n").replace("\r", "\n")
+    # A second, softer check for binary that carried no NUL byte. A real
+    # register is overwhelmingly printable; control characters beyond tab and
+    # newline, or a run of replacement characters, mean this is not an export.
+    sample = text[:8192]
+    if sample:
+        odd = sum(1 for ch in sample
+                  if ord(ch) < 32 and ch not in "\t\n")
+        odd += sample.count("\ufffd")
+        if odd > len(sample) * 0.05:
+            raise ValueError(
+                "this does not look like a CSV file - most of it is not "
+                "readable text. Export the register as CSV and try again.")
+
     lines = [ln for ln in text.split("\n")]
 
     # Exports often carry title rows above the real header ("PURCHASE REGISTER",
@@ -401,7 +426,32 @@ def commit(pharmacy_id: int, parsed: dict, actor: str,
          json.dumps(parsed["mapping"]), json.dumps(parsed["problems"][:50]), stamp),
     )
 
+    _mirror_import(pharmacy_id, run_id)
+
     return {
         "import_id": run_id, "inserted": inserted, "updated": updated,
         "skipped": len(parsed["problems"]), "alerts_opened": opened,
     }
+
+
+def _mirror_import(pharmacy_id: int, run_id: int) -> None:
+    """
+    Copy the imported register, the alerts it raised, and the run record to
+    MongoDB.
+
+    Done in bulk after the transaction rather than per row: a two-thousand-line
+    register is two round trips, not two thousand. Best-effort throughout - a
+    pharmacy that cannot reach Atlas must still be able to screen its shelf.
+    """
+    try:
+        import mongo
+        if not mongo.enabled():
+            return
+        mongo.mirror_inventory_rows(
+            db.rows("SELECT * FROM inventory WHERE pharmacy_id = ?", (pharmacy_id,)))
+        mongo.mirror_alerts(
+            db.rows("SELECT * FROM alert WHERE pharmacy_id = ?", (pharmacy_id,)))
+        mongo.mirror_imports(
+            db.rows("SELECT * FROM import_run WHERE id = ?", (run_id,)))
+    except Exception:
+        pass

@@ -15,7 +15,14 @@ a = Analysis(
     pathex=['backend'],
     binaries=[],
     datas=[
-        ('frontend', 'frontend'),
+        # Only what the server actually serves. frontend/client holds the
+        # React source plus ~46 MB of node_modules, none of which the packaged
+        # application needs - the three generated files and the fonts are the
+        # whole runtime frontend.
+        ('frontend/index.html', 'frontend'),
+        ('frontend/app.js', 'frontend'),
+        ('frontend/theme.css', 'frontend'),
+        ('frontend/fonts', 'frontend/fonts'),
         ('samples/purchase_register.csv', 'samples'),
         ('samples/pharmacy_inventory_full.csv', 'samples'),
         ('samples/pharmacy_inventory_large.csv', 'samples'),

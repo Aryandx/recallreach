@@ -368,3 +368,45 @@ buffering. The stream already sends `X-Accel-Buffering: no` and a keepalive ever
 
 **n8n can't reach the app** — from a container, `localhost` is the container. Use
 `host.docker.internal`, or put both behind the same Docker network.
+
+---
+
+## Google sign-in (optional)
+
+The application runs fully without this. Turn it on only if you want the
+**Continue with Google** button; when the variables are absent the button is not
+rendered at all, so a missing credential degrades to password sign-in rather
+than to a broken button.
+
+1. <https://console.cloud.google.com/apis/credentials> -> **Create credentials**
+   -> **OAuth client ID** -> application type **Web application**.
+2. Under *Authorised redirect URIs* add exactly:
+   `http://127.0.0.1:8000/api/auth/google/callback`
+   (for a deployed copy, your origin followed by that same path). Google
+   compares this string character for character.
+3. Copy the client id and secret into your `.env`:
+
+```
+GOOGLE_CLIENT_ID=<something>.apps.googleusercontent.com
+GOOGLE_CLIENT_SECRET=<secret>
+GOOGLE_REDIRECT_URI=http://127.0.0.1:8000/api/auth/google/callback
+```
+
+4. Restart. `GET /api/auth/config` should now report `"google": true`.
+
+A person who signs in this way gets an account with **no password**, linked to
+their Google subject id. An owner still has to grant them a pharmacy membership
+before they can see anything.
+
+## Hardening variables for a public deployment
+
+| Variable | Set it to | Why |
+|---|---|---|
+| `COOKIE_SECURE` | `true` | Marks cookies `Secure` and enables HSTS. Leave unset for a local HTTP demo, or the browser will pin `127.0.0.1` to HTTPS and break your other local projects. |
+| `TRUST_PROXY` | `true` | Only behind a reverse proxy. It makes the rate limiter read `X-Forwarded-For`; set it without a proxy and any client can bypass the limiter by spoofing that header. |
+| `LOGIN_MAX_ATTEMPTS` | `8` (default) | Failures before an account locks. |
+| `LOCKOUT_SECONDS` | `900` (default) | How long it stays locked. |
+| `API_MAX_REQUESTS` / `API_WINDOW_SECONDS` | `300` / `60` (defaults) | Per-address API rate limit. |
+| `RECALLREACH_NO_SCHEDULER` | `1` | Offline switch. Stops the four-hourly CDSCO fetch, for tests or a machine with no network. |
+
+See `SECURITY.md` for what each control defends against and what is not covered.

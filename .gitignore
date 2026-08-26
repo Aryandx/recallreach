@@ -35,3 +35,17 @@ Desktop.ini
 _*.html
 _*.pdf
 docs/BUILD_REPORT_*.pdf
+
+# ── frontend build ───────────────────────────────────────────────────────
+# The React source lives in frontend/client/src. node_modules and dist are
+# rebuilt by `npm run build`; the three generated files it emits into
+# frontend/ (index.html, app.js, theme.css) ARE committed, because the
+# backend serves them directly and the .exe has no Node toolchain.
+frontend/client/node_modules/
+frontend/client/dist/
+
+# working screenshots from browser test runs
+shots/
+*-proof.png
+.uitest/
+.authtest/

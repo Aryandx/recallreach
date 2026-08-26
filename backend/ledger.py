@@ -88,7 +88,25 @@ def record_action(pharmacy_id: int, alert_id: int | None, action: str,
                 (CLOSING[action], alert_id),
             )
 
-    return db.row("SELECT * FROM ledger WHERE id = ?", (entry_id,))
+    entry = db.row("SELECT * FROM ledger WHERE id = ?", (entry_id,))
+
+    # The ledger is the record an inspector reads, so it is the one thing most
+    # worth having a durable copy of off this machine. Mirrored together with
+    # the alert whose status this decision just changed.
+    try:
+        import mongo
+        if mongo.enabled():
+            mongo.mirror_ledger([entry] if entry else [])
+            if alert_id is not None:
+                mongo.mirror_alerts(
+                    db.rows("SELECT * FROM alert WHERE id = ?", (alert_id,)))
+                mongo.mirror_inventory_rows(db.rows(
+                    "SELECT * FROM inventory WHERE id = "
+                    "(SELECT inventory_id FROM alert WHERE id = ?)", (alert_id,)))
+    except Exception:
+        pass
+
+    return entry
 
 
 def entries(pharmacy_id: int, limit: int = 300, offset: int = 0) -> list[dict]:

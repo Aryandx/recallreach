@@ -212,6 +212,11 @@ class Scheduler:
                 break
 
     def start(self) -> None:
+        # An offline switch, for tests and for demoing on a machine with no
+        # network. Without it every test run pulls the whole CDSCO archive.
+        if os.getenv("RECALLREACH_NO_SCHEDULER", "").lower() in ("1", "true"):
+            print("  scheduler disabled (RECALLREACH_NO_SCHEDULER)", flush=True)
+            return
         if self.task and not self.task.done():
             return
         self.running = True

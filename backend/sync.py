@@ -112,6 +112,19 @@ def screen_pharmacy(pharmacy_id: int, records: list[NsqRecord]) -> int:
            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'OPEN',?,?)""",
         payload,
     )
+
+    # New alerts are the point of the whole system, so they reach the cloud copy
+    # as soon as they are raised rather than waiting for the next import.
+    if payload:
+        try:
+            import mongo
+            if mongo.enabled():
+                mongo.mirror_alerts(db.rows(
+                    "SELECT * FROM alert WHERE pharmacy_id = ? ORDER BY id DESC LIMIT ?",
+                    (pharmacy_id, len(payload))))
+        except Exception:
+            pass
+
     return len(payload)
 
 

@@ -13,6 +13,16 @@ one feed and row-level security has to separate them.
 
 from __future__ import annotations
 
+# Read .env before any module reads os.environ. setup_google.py and the MongoDB
+# setup both write credentials there, and without this they were written to a
+# file nothing ever opened.
+try:
+    from dotenv import load_dotenv
+    from pathlib import Path as _Path
+    load_dotenv(_Path(__file__).resolve().parent.parent / ".env")
+except ImportError:      # python-dotenv is optional; env vars still work
+    pass
+
 import json
 import os
 import sqlite3
@@ -309,4 +319,20 @@ def upsert_nsq(records: list, now_iso: str) -> int:
            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         payload,
     )
+
+    # Mirror only what is new. Re-pushing all 6,000-odd records on every
+    # four-hourly refresh would be pure waste - they do not change once CDSCO
+    # has published them.
+    if fresh:
+        try:
+            import mongo
+            if mongo.enabled():
+                uids = [r.uid() for r in fresh]
+                marks = ",".join("?" for _ in uids)
+                mongo.mirror_feed(
+                    db.rows(f"SELECT * FROM nsq_batch WHERE uid IN ({marks})",
+                            tuple(uids)))
+        except Exception:
+            pass
+
     return len(fresh)
