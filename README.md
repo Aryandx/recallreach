@@ -2,6 +2,20 @@
 
 **CDSCO Not-of-Standard-Quality batch monitoring for retail pharmacy.**
 
+> ### 📋 New here, or updating the deck? Read **[WHATS_NEW.md](WHATS_NEW.md)** first.
+>
+> Everything that changed in the latest release, written for the team: the
+> React frontend and why it is better than the old one, authentication, the
+> database, and the security work — with slide-ready lines at the end.
+>
+> | Document | What it covers |
+> |---|---|
+> | **[WHATS_NEW.md](WHATS_NEW.md)** | what changed and why — **start here** |
+> | [AUTHENTICATION.md](AUTHENTICATION.md) | how sign-in, sign-up and sessions work |
+> | [SECURITY.md](SECURITY.md) | every security control, and what is *not* covered |
+> | [frontend/client/README.md](frontend/client/README.md) | working on the React UI |
+
+
 CDSCO tests medicine samples every month and publishes the ones that fail. The
 list is public — but it is a list of **batches**, and a pharmacist holds
 **stock**. Joining the two is manual work nobody has time to do every month, so
